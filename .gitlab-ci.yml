@@ -1,0 +1,49 @@
+
+# DE-002: Initial GitLab CI/CD Pipeline
+
+stages:
+  - validate
+  - verify
+
+# Job 1: GitLab-hosted Linux runner
+validate_pipeline:
+  stage: validate
+
+  image: alpine:3.22
+
+  tags:
+    - saas-linux-small-amd64
+
+  script:
+    - echo "Starting pipeline validation"
+    - echo "Project - $CI_PROJECT_NAME"
+    - echo "Commit - $CI_COMMIT_SHORT_SHA"
+    - echo "Pipeline source - $CI_PIPELINE_SOURCE"
+    - echo "Git reference - $CI_COMMIT_REF_NAME"
+    - echo "Runner - $CI_RUNNER_DESCRIPTION"
+    - echo "Pipeline validation completed"
+
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+
+# Job 2: Self-managed Windows runner
+verify_windows_runner:
+  stage: verify
+
+  tags:
+    - alok-windows-shell
+
+  script:
+    - Write-Host "Starting Windows runner verification"
+    - whoami
+    - git --version
+    - pwsh --version
+    - Write-Host "Project - $env:CI_PROJECT_NAME"
+    - Write-Host "Branch - $env:CI_COMMIT_BRANCH"
+    - Write-Host "Commit - $env:CI_COMMIT_SHORT_SHA"
+    - Write-Host "Runner - $env:CI_RUNNER_DESCRIPTION"
+    - Write-Host "Windows runner verification completed"
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push"'
