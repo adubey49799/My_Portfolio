@@ -1,9 +1,13 @@
 
 # DE-002: Initial GitLab CI/CD Pipeline
+# DE-003: Multi-Environment CI/CD Deployment
 
 stages:
   - validate
   - verify
+  - prepare
+  - deploy_dev
+  - deploy_prod
 
 # Job 1: GitLab-hosted Linux runner
 validate_pipeline:
@@ -47,3 +51,257 @@ verify_windows_runner:
 
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push"'
+
+# Job 3: Prepare release manifest
+prepare_release:
+  stage: prepare
+
+  tags:
+    - alok-windows-shell
+
+  script:
+    - |
+      Write-Host "Starting release preparation"
+
+      $releaseVersion = "release-$env:CI_PIPELINE_ID-$env:CI_COMMIT_SHORT_SHA"
+
+      $manifest = [ordered]@{
+          project          = $env:CI_PROJECT_NAME
+          branch           = $env:CI_COMMIT_BRANCH
+          commit_sha       = $env:CI_COMMIT_SHA
+          commit_short_sha = $env:CI_COMMIT_SHORT_SHA
+          pipeline_id      = $env:CI_PIPELINE_ID
+          prepare_job_id   = $env:CI_JOB_ID
+          release_version  = $releaseVersion
+          created_at_utc   = [DateTime]::UtcNow.ToString("o")
+      }
+
+      $manifest | ConvertTo-Json | Set-Content -Path "release_manifest.json" -Encoding utf8
+
+      Write-Host "Release manifest generated"
+      Get-Content "release_manifest.json"
+
+      Write-Host "Release preparation completed"
+
+  artifacts:
+    name: "release-$CI_PIPELINE_ID-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - release_manifest.json
+    expire_in: 30 days
+    when: on_success
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push"'
+
+# Job 4: Automatic DEV deployment
+deploy_dev:
+  stage: deploy_dev
+
+  tags:
+    - alok-windows-shell
+
+  dependencies:
+    - prepare_release
+
+  environment:
+    name: dev
+    deployment_tier: development
+
+  script:
+    - |
+      $ErrorActionPreference = "Stop"
+
+      Write-Host "Starting DEV deployment"
+
+      # Verify release artifact
+      if (-not (Test-Path "release_manifest.json")) {
+          throw "Release manifest not found"
+      }
+
+      $manifest = Get-Content "release_manifest.json" -Raw | ConvertFrom-Json
+
+      # Verify release identity
+      if ($manifest.commit_sha -ne $env:CI_COMMIT_SHA) {
+          throw "Release commit SHA mismatch"
+      }
+
+      if ($manifest.pipeline_id -ne $env:CI_PIPELINE_ID) {
+          throw "Release pipeline ID mismatch"
+      }
+
+      # Verify deployment environment
+      if ($env:CI_ENVIRONMENT_NAME -cne "dev") {
+          throw "Incorrect deployment environment"
+      }
+
+      # Verify environment-specific configuration
+      if ([string]::IsNullOrWhiteSpace($env:PCA_VARIANCE_THRESHOLD)) {
+          throw "PCA_VARIANCE_THRESHOLD is missing"
+      }
+
+      if ($env:PCA_VARIANCE_THRESHOLD -ne "0.90") {
+          throw "Unexpected PCA variance threshold for DEV"
+      }
+
+      Write-Host "Release version - $($manifest.release_version)"
+      Write-Host "Environment - $env:CI_ENVIRONMENT_NAME"
+      Write-Host "PCA variance threshold - $env:PCA_VARIANCE_THRESHOLD"
+
+      # Simulate DEV deployment
+      Write-Host "Simulating DEV deployment"
+
+      $deployment = [ordered]@{
+          project                = $env:CI_PROJECT_NAME
+          environment            = $env:CI_ENVIRONMENT_NAME
+          commit_sha             = $env:CI_COMMIT_SHA
+          pipeline_id            = $env:CI_PIPELINE_ID
+          deployment_job_id      = $env:CI_JOB_ID
+          release_version        = $manifest.release_version
+          pca_variance_threshold = $env:PCA_VARIANCE_THRESHOLD
+          deployment_mode        = "automatic"
+          deployed_at_utc        = [DateTime]::UtcNow.ToString("o")
+          status                 = "simulation_successful"
+      }
+
+      $deployment | ConvertTo-Json | Set-Content -Path "dev_deployment.json" -Encoding utf8
+
+      Write-Host "DEV deployment evidence generated"
+      Get-Content "dev_deployment.json"
+
+      Write-Host "DEV deployment completed"
+
+  artifacts:
+    name: "dev-deployment-$CI_PIPELINE_ID-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - dev_deployment.json
+    expire_in: 30 days
+    when: on_success
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push"'
+      when: on_success
+
+# Job 5: Manual PROD deployment
+deploy_prod:
+  stage: deploy_prod
+
+  tags:
+    - alok-windows-shell
+
+  dependencies:
+    - prepare_release
+    - deploy_dev
+
+  environment:
+    name: prod
+    deployment_tier: production
+
+  script:
+    - |
+      $ErrorActionPreference = "Stop"
+
+      Write-Host "Starting PROD deployment"
+
+      # Verify required artifacts
+      if (-not (Test-Path "release_manifest.json")) {
+          throw "Release manifest not found"
+      }
+
+      if (-not (Test-Path "dev_deployment.json")) {
+          throw "DEV deployment evidence not found"
+      }
+
+      $manifest = Get-Content "release_manifest.json" -Raw | ConvertFrom-Json
+      $devDeployment = Get-Content "dev_deployment.json" -Raw | ConvertFrom-Json
+
+      # Verify release identity
+      if ($manifest.commit_sha -ne $env:CI_COMMIT_SHA) {
+          throw "Release commit SHA mismatch"
+      }
+
+      if ($manifest.pipeline_id -ne $env:CI_PIPELINE_ID) {
+          throw "Release pipeline ID mismatch"
+      }
+
+      # Verify DEV deployment evidence
+      if ($devDeployment.environment -cne "dev") {
+          throw "Invalid DEV deployment environment"
+      }
+
+      if ($devDeployment.status -ne "simulation_successful") {
+          throw "DEV deployment was not successful"
+      }
+
+      if ($devDeployment.commit_sha -ne $manifest.commit_sha) {
+          throw "DEV deployment commit SHA mismatch"
+      }
+
+      if ($devDeployment.pipeline_id -ne $manifest.pipeline_id) {
+          throw "DEV deployment pipeline ID mismatch"
+      }
+
+      if ($devDeployment.release_version -ne $manifest.release_version) {
+          throw "DEV release version mismatch"
+      }
+
+      if ($devDeployment.pca_variance_threshold -ne "0.90") {
+          throw "Invalid DEV deployment configuration"
+      }
+
+      Write-Host "DEV deployment evidence verified"
+
+      # Verify PROD environment
+      if ($env:CI_ENVIRONMENT_NAME -cne "prod") {
+          throw "Incorrect deployment environment"
+      }
+
+      # Verify PROD configuration
+      if ([string]::IsNullOrWhiteSpace($env:PCA_VARIANCE_THRESHOLD)) {
+          throw "PCA_VARIANCE_THRESHOLD is missing"
+      }
+
+      if ($env:PCA_VARIANCE_THRESHOLD -ne "0.80") {
+          throw "Unexpected PCA variance threshold for PROD"
+      }
+
+      Write-Host "Release version - $($manifest.release_version)"
+      Write-Host "Environment - $env:CI_ENVIRONMENT_NAME"
+      Write-Host "PCA variance threshold - $env:PCA_VARIANCE_THRESHOLD"
+      Write-Host "Verified DEV job - $($devDeployment.deployment_job_id)"
+
+      # Simulate PROD deployment
+      Write-Host "Simulating PROD deployment"
+
+      $deployment = [ordered]@{
+          project                = $env:CI_PROJECT_NAME
+          environment            = $env:CI_ENVIRONMENT_NAME
+          commit_sha             = $env:CI_COMMIT_SHA
+          pipeline_id            = $env:CI_PIPELINE_ID
+          deployment_job_id      = $env:CI_JOB_ID
+          release_version        = $manifest.release_version
+          pca_variance_threshold = $env:PCA_VARIANCE_THRESHOLD
+          deployment_mode        = "manual"
+          dev_deployment_job_id  = $devDeployment.deployment_job_id
+          dev_evidence_verified  = $true
+          deployed_at_utc        = [DateTime]::UtcNow.ToString("o")
+          status                 = "simulation_successful"
+      }
+
+      $deployment | ConvertTo-Json | Set-Content -Path "prod_deployment.json" -Encoding utf8
+
+      Write-Host "PROD deployment evidence generated"
+      Get-Content "prod_deployment.json"
+
+      Write-Host "PROD deployment completed"
+
+  artifacts:
+    name: "prod-deployment-$CI_PIPELINE_ID-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - prod_deployment.json
+    expire_in: 30 days
+    when: on_success
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push"'
+      when: manual
+      allow_failure: false
